@@ -11,7 +11,12 @@ import { md5Hex } from '../utils/hashing';
 import posthog from '../models/posthog';
 import fs from 'fs';
 import { format } from 'date-fns';
-import { fileTypeFromBuffer, fileTypeFromFile } from 'file-type';
+import { fileTypeFromBuffer, fileTypeFromFile, FileTypeResult } from 'file-type';
+import { GroupRole } from '@icqqjs/icqq/lib/common';
+import { createCanvas, loadImage } from 'canvas';
+import path from 'path';
+import makeHeaderImage from './makeHeaderImage';
+import fsP from 'fs/promises';
 
 const log = getLogger('ForwardHelper');
 
@@ -21,6 +26,7 @@ const htmlEscape = (text: string) =>
     .replace(/>/g, '&gt;');
 
 const bufferOrPathCustomFile = (filename: string, bufferOrPath: Buffer | string) => {
+  if (!bufferOrPath) throw new Error('[bufferOrPathCustomFile] bufferOrPath is empty');
   const isBuffer = Buffer.isBuffer(bufferOrPath);
   let size: number;
   if (isBuffer) {
@@ -31,6 +37,8 @@ const bufferOrPathCustomFile = (filename: string, bufferOrPath: Buffer | string)
   }
   return new CustomFile(filename, size, isBuffer ? '' : bufferOrPath, isBuffer ? bufferOrPath : undefined);
 };
+
+const headImageBlockMap = new Map<string, Promise<void>>();
 
 export default {
   async downloadToCustomFile(url: string, allowWebp = false, filename?: string) {
@@ -186,20 +194,24 @@ export default {
   },
 
   getUserDisplayName(user: Entity) {
+    let res: string;
     if (!user) {
-      return '未知';
+      res = '未知';
     }
-    if ('firstName' in user) {
-      return user.firstName +
+    else if ('firstName' in user) {
+      res = user.firstName +
         (user.lastName ? ' ' + user.lastName : '');
     }
     else if ('title' in user) {
-      return user.title;
+      res = user.title;
     }
     else if ('id' in user) {
-      return user.id.toString();
+      res = user.id.toString();
     }
-    return '未知';
+    else {
+      res = '未知';
+    }
+    return res;
   },
 
   generateForwardBrief(messages: ForwardMessage[]) {
@@ -240,5 +252,66 @@ export default {
     if (!env.WEB_ENDPOINT) return '';
     const url = new URL(`${env.WEB_ENDPOINT}/telegramAvatar/${instanceId}/${userId}`);
     return url.toString();
+  },
+
+  peerToId(peer: Api.TypePeer) {
+    if (peer instanceof Api.PeerUser) {
+      return peer.userId.toJSNumber();
+    }
+    if (peer instanceof Api.PeerChat) {
+      return peer.chatId.toJSNumber();
+    }
+    if (peer instanceof Api.PeerChannel) {
+      return peer.channelId.toJSNumber();
+    }
+    return undefined;
+  },
+
+  headImageForQQ(nameColor: string, avatarHash: string, avatarPath: () => Promise<string>, name: string, title: string, role: GroupRole) {
+    const hashKey = md5Hex(nameColor + avatarHash + name + title + role);
+    const cachedPath = path.join(env.CACHE_DIR, hashKey + '.png');
+    if (fs.existsSync(cachedPath)) {
+      return cachedPath;
+    }
+    if (headImageBlockMap.has(hashKey)) {
+      return null;
+    }
+
+    headImageBlockMap.set(hashKey, (async () => {
+      try {
+        const avatar = await avatarPath();
+        const img = await makeHeaderImage(nameColor, avatar, name, title, role);
+        await fsP.writeFile(cachedPath, img);
+        headImageBlockMap.delete(hashKey);
+      }
+      catch (e) {
+        log.error('生成头像时出错', e);
+        posthog.capture('生成头像时出错', { error: e });
+        headImageBlockMap.delete(hashKey);
+      }
+    })());
+    return null;
+  },
+
+  getStickerBrief(sticker: Api.Document) {
+    const emojis = sticker.attributes.find((attr) => attr instanceof Api.DocumentAttributeSticker)?.alt || '';
+    if (!emojis) return '[贴纸]';
+    return `[贴纸 ${emojis}]`;
+  },
+
+  async fileTypeFromCustomFile(file: CustomFile | string) {
+    let fileType: FileTypeResult;
+    if (typeof file === 'object') {
+      if (file.buffer) {
+        fileType = await fileTypeFromBuffer(file.buffer);
+      }
+      else {
+        fileType = await fileTypeFromFile(file.path);
+      }
+    }
+    else {
+      fileType = await fileTypeFromFile(file);
+    }
+    return fileType;
   },
 };

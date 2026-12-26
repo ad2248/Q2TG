@@ -15,7 +15,7 @@ import helper from '../helpers/forwardHelper';
 import db from '../models/db';
 import { Button } from 'telegram/tl/custom/button';
 import { SendMessageParams } from 'telegram/client/messages';
-import { Api } from 'telegram';
+import { Api, utils } from 'telegram';
 import { file as createTempFileBase, FileResult } from 'tmp-promise';
 // @ts-ignore
 import eviltransform from 'eviltransform';
@@ -42,6 +42,14 @@ import posthog from '../models/posthog';
 import { NapCatClient } from '../client/NapCatClient';
 import fsP from 'fs/promises';
 import regExps from '../constants/regExps';
+import qface from '../constants/qface';
+import qfaceChannelMap from '../constants/qfaceChannelMap';
+import { FaceElemEx } from '../client/NapCatClient/convert';
+import nameColor from '../constants/nameColor';
+import memberRoleCache from '../helpers/memberRoleCache';
+import { GroupRole } from '@icqqjs/icqq/lib/common';
+import path from 'path';
+import { fileTypeFromBuffer, fileTypeFromFile, FileTypeResult } from 'file-type';
 
 const NOT_CHAINABLE_ELEMENTS = ['flash', 'record', 'video', 'location', 'share', 'json', 'xml', 'poke'];
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/apng', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff', 'image/x-icon', 'image/avif', 'image/heic', 'image/heif'];
@@ -50,6 +58,11 @@ const createTempFile = (options: Parameters<typeof createTempFileBase>[0] = {}) 
   tmpdir: env.CACHE_DIR,
   ...options,
 });
+
+type CrhPlayerInfo = {
+  users: { id: number, name: string }[],
+  tgMessage: Api.Message,
+}
 
 // noinspection FallThroughInSwitchStatementJS
 export default class ForwardService {
@@ -95,27 +108,38 @@ export default class ForwardService {
     }
   }
 
-  private getStickerByQQFaceId(id: number) {
+  private getStickerByQQFaceId(id: number | string, resultId?: number | string) {
+    if (!id) return;
     for (const [pack, ids] of Object.entries(lottie.packInfo)) {
-      if (ids.includes(id as any)) {
+      if (resultId && ids.includes(`${id}_${resultId}`)) {
         if (this.stickerPackMap[pack])
-          return this.stickerPackMap[pack][ids.indexOf(id)] as Api.Document;
+          return this.stickerPackMap[pack][ids.indexOf(`${id}_${resultId}`)] as Api.Document;
+      }
+      if (ids.includes(id.toString())) {
+        if (this.stickerPackMap[pack])
+          return this.stickerPackMap[pack][ids.indexOf(id.toString())] as Api.Document;
       }
     }
   }
 
-  private getFaceByTgFileId(fileId: BigInteger.BigNumber): FaceElem | undefined {
+  private getFaceByTgFileId(fileId: BigInteger.BigNumber): FaceElemEx | undefined {
     for (const [pack, documents] of Object.entries(this.stickerPackMap)) {
       for (const document of documents) {
-        if (document.id.eq(fileId))
+        if (document.id.eq(fileId)) {
+          const id: string = lottie.packInfo[pack][documents.indexOf(document)];
+          const ids = id.split('_');
           return {
             type: 'face',
-            id: lottie.packInfo[pack][documents.indexOf(document)],
+            id: parseInt(ids[0]),
+            resultId: ids[1],
             stickerType: 1,
           };
+        }
       }
     }
   }
+
+  private crhPlayerInfo = new Map<Pair, CrhPlayerInfo>();
 
   public async forwardFromQq(event: MessageEvent, pair: Pair) {
     const tempFiles: FileResult[] = [], messageToSend: SendMessageParams = {};
@@ -125,7 +149,7 @@ export default class ForwardService {
         buttons: ButtonLike[] = [],
         replyTo = 0,
         forceDocument = false,
-        isContainAt = false;
+        isContainAtOrChannelFace = false;
       let messageHeader = '', messageHeaderWithLink = '', sender = '';
       if (!event.dm) {
         // 产生头部，这和工作模式没有关系
@@ -138,7 +162,7 @@ export default class ForwardService {
           messageHeaderWithLink += emoji.color(event.from.id);
         }
         messageHeader += `<b>${helper.htmlEscape(sender)}</b>: `;
-        messageHeaderWithLink += `<b><a href="${helper.generateRichHeaderUrl(pair.apiKey, event.from.id, messageHeader)}">${helper.htmlEscape(sender)}</b></a>: `;
+        messageHeaderWithLink += `<b><a href="${helper.generateRichHeaderUrl(pair.apiKey, event.from.id, messageHeader)}">${helper.htmlEscape(sender)}</a></b>: `;
       }
       const useSticker = (file: FileLike) => {
         files.push(file);
@@ -194,6 +218,33 @@ export default class ForwardService {
           message = '[<i>转发多条消息（未配置）</i>]';
         }
       };
+      const useCrhTrain = async () => {
+        let existed = this.crhPlayerInfo.get(pair);
+        if (!existed) {
+          existed = {
+            users: [],
+            tgMessage: null,
+          };
+          this.crhPlayerInfo.set(pair, existed);
+        }
+        if (!existed.users.some(it => it.id === event.from.id)) {
+          existed.users.push({ id: event.from.id, name: event.from.name });
+        }
+        const message = `<i>以下成员接了火车：</i>\n\n` + existed.users.map(it => `<b><a href="${helper.generateRichHeaderUrl(pair.apiKey, it.id)}">${it.name}</a></b>`).join('\n');
+
+        if (existed.tgMessage) {
+          try {
+            existed.tgMessage = await existed.tgMessage.edit({
+              text: message,
+            });
+          }
+          catch (e) {
+          }
+        }
+        else {
+          existed.tgMessage = await pair.tg.sendMessage(message);
+        }
+      };
       // filter chain
       const chain = event.message
         // 我们不要这些东西
@@ -227,6 +278,10 @@ export default class ForwardService {
               message += `<a href="${instantViewUrl}">\u200e</a>`;
             }
             message += helper.htmlEscape(text);
+            if (text === '[该接龙表情不支持查看，请使用QQ最新版本]') {
+              await useCrhTrain();
+              return { tgMessage: null, richHeaderUsed: false };
+            }
             break;
           }
           case 'at': {
@@ -240,23 +295,35 @@ export default class ForwardService {
                 elem.text = `@${info.card || info.nickname}`;
               }
             }
-            if (env.WEB_ENDPOINT && typeof elem.qq === 'number') {
+            if (env.WEB_ENDPOINT && typeof elem.qq === 'number' && !((pair.flags | this.instance.flags) & flags.DISABLE_RICH_HEADER)) {
               message += `<a href="${helper.generateRichHeaderUrl(pair.apiKey, elem.qq)}">[<i>${helper.htmlEscape(elem.text)}</i>]</a>`;
-              isContainAt = true;
+              isContainAtOrChannelFace = true;
               break;
             }
+            // 如果不是，接下来会处理并且把 text 放在 [] 里
           }
           case 'face':
             // 判断 tgs 表情
-            const tgs = this.getStickerByQQFaceId(elem.id as number);
-            if (tgs && event.message.filter(it => it.type !== 'at').length === 1) {
+            const tgs = this.getStickerByQQFaceId(elem.id, (elem as FaceElemEx).resultId);
+            if (tgs && chain.length === 1) {
               useSticker(tgs);
             }
           case 'sface': {
             if (typeof elem.text !== 'string') {
-              elem.text = '表情:' + elem.id;
+              if (qface[elem.id]) {
+                elem.text = qface[elem.id];
+              }
+              else {
+                elem.text = '表情:' + elem.id;
+              }
             }
-            message += `[<i>${helper.htmlEscape(elem.text)}</i>]`;
+            if (qfaceChannelMap[elem.id]) {
+              message += `[<i><a href="https://t.me/qq_face/${qfaceChannelMap[elem.id]}">${helper.htmlEscape(elem.text)}</a></i>]`;
+              isContainAtOrChannelFace = true;
+            }
+            else {
+              message += `[<i>${helper.htmlEscape(elem.text)}</i>]`;
+            }
             break;
           }
           case 'bface': {
@@ -265,19 +332,43 @@ export default class ForwardService {
           }
           case 'video':
             // 先获取 URL，要传给下面
-            url = await pair.qq.getVideoUrl(elem.fid, elem.md5);
+            if (!(elem as any).url) {
+              url = await pair.qq.getVideoUrl(elem.fid, elem.md5);
+            }
           case 'image':
             if ('url' in elem)
               url = elem.url;
+            if (this.oicq instanceof NapCatClient && !url.startsWith('http')) {
+              const ret = await this.oicq.callApi('download_file', { url: 'file://' + url });
+              url = ret.file;
+              tempFiles.push({
+                path: url,
+                fd: 0,
+                cleanup: () => fsP.unlink(url),
+              });
+            }
             try {
-              if (elem.type === 'image' && elem.asface
-                && !(elem.file as string).toLowerCase().endsWith('.gif')
+              if (elem.type === 'image' && (elem.asface || 'emoji_package_id' in elem)
                 // 同时存在文字消息就不作为 sticker 发送
                 && !event.message.some(it => it.type === 'text')
                 // 防止在 TG 中一起发送多个 sticker 失败
                 && event.message.filter(it => it.type === 'image').length === 1
               ) {
-                useSticker(await convert.webp(elem.file as string, () => fetchFile(elem.url)));
+                const res = await convert.webpOrWebm(elem.file as string, () => fetchFile(elem.url));
+                const stat = await fsP.stat(res);
+                const upload = await pair.tg.parent.uploadFile({
+                  file: new CustomFile(path.basename(res), stat.size, res),
+                  workers: 2,
+                });
+                const fileType = await fileTypeFromFile(res);
+                useSticker(new Api.InputMediaUploadedDocument({
+                  file: upload,
+                  mimeType: fileType.mime,
+                  attributes: [new Api.DocumentAttributeSticker({
+                    alt: '猫',
+                    stickerset: new Api.InputStickerSetEmpty(),
+                  })],
+                }));
               }
               else {
                 const file = await helper.downloadToCustomFile(url, !(message || messageHeader));
@@ -326,7 +417,8 @@ export default class ForwardService {
                 this.log.info('正在发送媒体，长度', helper.hSize(elem.size));
                 try {
                   const file = await helper.downloadToCustomFile(url, !(message || messageHeader), elem.name);
-                  if (file instanceof CustomFile && file.size > 10 * 1024 * 1024) {
+                  const type = await helper.fileTypeFromCustomFile(file);
+                  if (file instanceof CustomFile && type.mime.startsWith('image/') && file.size > 10 * 1024 * 1024) {
                     this.log.info('强制使用文件发送');
                     forceDocument = true;
                   }
@@ -353,32 +445,37 @@ export default class ForwardService {
               }
             }
             const dbEntry = await db.file.create({
-              data: { fileId: elem.fid, roomId: pair.qqRoomId, info: message },
+              data: { fileId: elem.fid, roomId: pair.qqRoomId, info: message, name: elem.name },
             });
-            if (this.oicq instanceof OicqClient) {
-              buttons.push(Button.url('📎获取下载地址',
-                `https://t.me/${this.tgBot.me.username}?start=file-${dbEntry.id}`));
-            }
+            buttons.push(Button.url('📎获取下载地址',
+              `https://t.me/${this.tgBot.me.username}?start=file-${dbEntry.id}`));
             break;
           }
           case 'record': {
             url = elem.url;
             if (!url && pair.qq instanceof Contactable && elem.md5 === 'ntptt') {
-              url = await pair.qq.getNtVoiceUrl(elem.file as Buffer);
+              url = await pair.qq.getPttUrl(elem);
             }
             else if (!url && this.oicq instanceof OicqClient) {
               const refetchMessage = await this.oicq.oicq.getMsg(event.messageId);
               url = (refetchMessage.message.find(it => it.type === 'record') as PttElem).url;
             }
             if (url) {
+              let bufSilk: Buffer;
+              if (this.oicq instanceof NapCatClient) {
+                const ret = await this.oicq.callApi('download_file', { url });
+                bufSilk = await fsP.readFile(ret.file);
+                fsP.unlink(ret.file);
+              }
+              else {
+                bufSilk = await fetchFile(url);
+              }
               const temp = await createTempFile({ postfix: '.ogg' });
               tempFiles.push(temp);
-              await silk.decode(await fetchFile(url), temp.path);
+              await silk.decode(bufSilk, temp.path);
               files.push(temp.path);
             }
             else {
-              // 得处理 /root/.config/QQ/nt_qq_6f9659ab3c6cc5913ddda6cc8700f48f/nt_data/Ptt/2024-07/Ori/8b0da2f31eeae8231a17cce76ebe43d2.amr 这样的路径，把 /root/.config/QQ/nt_qq_6f9659ab3c6cc5913ddda6cc8700f48f volume 出来
-              // 目前思路是 docker exec 进去 cp 出来
               message += '<i>[语音]</i>';
             }
             break;
@@ -452,6 +549,7 @@ export default class ForwardService {
             break;
         }
       }
+      this.crhPlayerInfo.delete(pair);
       message = message.trim();
       if (!event.message.length) {
         message += '<i>[消息无法解析出内容]</i>';
@@ -511,7 +609,7 @@ export default class ForwardService {
       }
       else if (!event.dm && !((pair.flags | this.instance.flags) & flags.DISABLE_RICH_HEADER) && env.WEB_ENDPOINT
         // 当消息包含链接时不显示 RICH HEADER
-        && (isContainAt || !isContainsUrl(message))) {
+        && (isContainAtOrChannelFace || !isContainsUrl(message))) {
         // 没有文件时才能显示链接预览
         richHeaderUsed = true;
         // https://github.com/tdlib/td/blob/437c2d0c6e0ad104022d5ad86ddc8aedc41cb7a8/td/telegram/MessageContent.cpp#L2575
@@ -524,7 +622,7 @@ export default class ForwardService {
         });
         messageToSend.linkPreview = { showAboveText: true };
       }
-      else if (!isContainAt && isContainsUrl(message)) {
+      else if (!isContainAtOrChannelFace && isContainsUrl(message)) {
         // 手动找出需要 preview 的 url，防止 preview richHeader 的 url
         const urls = message.match(regExps.url);
         if (urls?.length) {
@@ -560,6 +658,10 @@ export default class ForwardService {
           // 这里可能是因为 url 本身不合法之类的问题，所以这里发送不带链接的 header
           message = messageHeader + (message && messageHeader ? '\n' : '') + message;
           message && (messageToSend.message = message);
+          tgMessage = await pair.tg.sendMessage(messageToSend);
+        }
+        else if (messageToSend.file instanceof Api.InputMediaWebPage) {
+          delete messageToSend.file;
           tgMessage = await pair.tg.sendMessage(messageToSend);
         }
         else throw e;
@@ -605,16 +707,19 @@ export default class ForwardService {
           event,
           messageToSend,
         }));
-        pbUrl += '.json';
+        if (pbUrl)
+          pbUrl += '.json';
+        this.log.info('错误报告', pbUrl);
       }
       catch (e) {
         this.log.error('上传到 Pastebin 失败', e);
       }
       try {
-        this.instance.workMode === 'personal' && await pair.tg.sendMessage({
-          message: '<i>有一条来自 QQ 的消息转发失败</i>',
-          buttons: pbUrl ? [[Button.url('查看详情', pbUrl)]] : [],
-        });
+        if (!((pair.flags | this.instance.flags) & flags.DISABLE_ERROR_NOTIFY))
+          await pair.tg.sendMessage({
+            message: '<i>有一条来自 QQ 的消息转发失败</i>',
+            buttons: pbUrl ? [[Button.url('查看详情', pbUrl)]] : [],
+          });
       }
       catch {
       }
@@ -629,10 +734,15 @@ export default class ForwardService {
     try {
       const tempFiles: FileResult[] = [];
       let chain: (string | SendableElem)[] = [];
-      const senderId = Number(message.senderId || message.sender?.id);
+      const senderId = Number(message.senderId || message.sender?.id) || pair.tgId;
+      this.log.debug('senderId', senderId);
       // 这条消息在 tg 中被回复的时候显示的
       let brief = '', isSpoilerPhoto = false;
-      let messageHeader = helper.getUserDisplayName(message.sender) +
+      let userDisplayName = helper.getUserDisplayName(message.sender);
+      if (senderId === pair.tgId && !message.sender) {
+        userDisplayName = helper.getUserDisplayName(message.chat);
+      }
+      let messageHeader = (userDisplayName.length > 25 ? userDisplayName.substring(0, 25) + '…' : userDisplayName) +
         (message.forward ? ' 转发自 ' +
           // 要是隐私设置了，应该会有这个，然后下面两个都获取不到
           (message.fwdFrom?.fromName ||
@@ -640,14 +750,24 @@ export default class ForwardService {
           '');
       messageHeader += ': \n';
       if ((pair.flags | this.instance.flags) & flags.COLOR_EMOJI_PREFIX) {
-        messageHeader = emoji.tgColor((message.sender as Api.User)?.color?.color || message.senderId.toJSNumber()) + messageHeader;
+        let emoji1 = emoji.tgColor((message.sender as Api.User)?.color?.color || senderId);
+        if (message.sender instanceof Api.Channel && message.sender.broadcast) {
+          emoji1 = '📢' + emoji1;
+        }
+        else if (message.sender instanceof Api.Chat || message.sender instanceof Api.Channel || !message.senderId) {
+          emoji1 = '👻' + emoji1;
+        }
+        messageHeader = emoji1 + messageHeader;
       }
 
-      const useImage = (image: string | Buffer, asface: boolean) => {
+      this.crhPlayerInfo.delete(pair);
+
+      const useImage = (image: string | Buffer, asface: boolean, brief?: string) => {
         chain.push({
           type: 'image',
           file: image,
           asface,
+          brief,
         });
       };
       const useText = (text: string) => {
@@ -669,19 +789,23 @@ export default class ForwardService {
           brief += '[Spoiler 图片]';
         }
         else {
-          useImage(await message.downloadMedia({}) as Buffer, !!message.sticker);
+          useImage(await message.downloadMedia({}) as Buffer, !!message.sticker, message.sticker ? helper.getStickerBrief(message.sticker) : undefined);
           brief += '[图片]';
         }
       }
       else if (message.video || message.videoNote || message.gif) {
         const file = message.video || message.videoNote || message.gif;
-        if (file.size.gt(200 * 1024 * 1024)) {
+        const face = this.getFaceByTgFileId(file.id);
+        if (face) {
+          chain.push(face);
+        }
+        else if (file.size.gt(200 * 1024 * 1024)) {
           chain.push('[视频大于 200MB]');
         }
         else if (file.mimeType === 'video/webm' || message.gif) {
           // 把 webm 转换成 gif
-          const convertedPath = await convert.webm2gif(message.document.id.toString(16), () => message.downloadMedia({}));
-          useImage(convertedPath, true);
+          const convertedPath = await convert.video2gif(message.document.id.toString(16), () => message.downloadMedia({}), file.mimeType === 'video/webm');
+          useImage(convertedPath, true, helper.getStickerBrief(file));
         }
         else {
           const temp = await createTempFile();
@@ -693,13 +817,14 @@ export default class ForwardService {
       }
       else if (message.sticker) {
         // 一定是 tgs
+        this.log.debug('sticker', message.sticker);
         const face = this.getFaceByTgFileId(message.sticker.id);
         if (face) {
           chain.push(face);
         }
         else {
           const gifPath = await convert.tgs2gif(message.sticker.id.toString(16), () => message.downloadMedia({}));
-          useImage(gifPath, true);
+          useImage(gifPath, true, helper.getStickerBrief(message.sticker));
         }
         brief += '[贴纸]';
       }
@@ -759,12 +884,12 @@ export default class ForwardService {
         useText(`文件：${fileNameAttribute ? fileNameAttribute.fileName : ''}\n` +
           `类型：${file.mimeType}\n` +
           `大小：${file.size}`);
-        if (file.size.leq(50 * 1024 * 1024)) {
-          chain.push('\n');
+        if (file.size.leq(50 * 1024 * 1024) || (pair.flags | this.instance.flags) & flags.ALWAYS_FORWARD_TG_FILE) {
+          useText('\n');
+          const file = await createTempFile();
+          tempFiles.push(file);
+          useText('文件正在上传中…');
           if ('gid' in pair.qq) {
-            useText('文件正在上传中…');
-            const file = await createTempFile();
-            tempFiles.push(file);
             await message.downloadMedia({ outputFile: file.path });
             pair.qq.fs.upload(file.path, '/',
               fileNameAttribute ? fileNameAttribute.fileName : 'file')
@@ -774,19 +899,13 @@ export default class ForwardService {
               })
               .finally(() => file.cleanup());
           }
-          else if (pair.qq instanceof OicqFriend) {
-            useText('文件正在上传中…');
-            pair.qq.sendFile(await message.downloadMedia({}),
-              fileNameAttribute ? fileNameAttribute.fileName : 'file')
+          else {
+            await message.downloadMedia({ outputFile: file.path });
+            pair.qq.sendFile(file.path, fileNameAttribute ? fileNameAttribute.fileName : 'file')
               .catch(err => {
                 message.reply({ message: `上传失败：\n${err.message}` });
                 posthog.capture('上传好友文件失败', { error: err });
               });
-          }
-          else {
-            await message.reply({
-              message: '当前配置不支持好友文件',
-            });
           }
         }
         brief += '[文件]';
@@ -836,7 +955,6 @@ export default class ForwardService {
       let source: Quotable;
       if (message.replyToMsgId || message.replyTo) {
         try {
-          console.log(message.replyTo);
           const quote = message.replyToMsgId && await db.message.findFirst({
             where: {
               tgChatId: Number(pair.tg.id),
@@ -918,7 +1036,48 @@ export default class ForwardService {
       }
 
       if (this.instance.workMode === 'group' && !isSpoilerPhoto) {
-        chainableElements.unshift(messageHeader);
+        let headerImage: string;
+        if ((pair.flags | this.instance.flags) & flags.QQ_HEADER_IMAGE && (message.sender as Api.User)?.photo instanceof Api.UserProfilePhoto) {
+          try {
+            this.log.debug('准备制作 header 图片');
+            const sender = message.sender as Api.User;
+            const part = await memberRoleCache.getEx(pair, senderId, () => pair.tg.getMember(sender));
+            let role: GroupRole = 'member';
+            let title: string;
+            if ('rank' in part.participant) {
+              title = part.participant.rank;
+            }
+            if (part.participant instanceof Api.ChannelParticipantCreator) {
+              role = 'owner';
+              title = title || '群主';
+            }
+            else if (part.participant instanceof Api.ChannelParticipantAdmin) {
+              role = 'admin';
+              title = title || '管理员';
+            }
+            const avatarHash = (sender.photo as Api.UserProfilePhoto).photoId.toString(16);
+            this.log.debug('avatarHash', avatarHash);
+            headerImage = helper.headImageForQQ(nameColor(sender.color?.color || senderId), avatarHash,
+              () => convert.cachedBuffer(`${avatarHash}.jpg`, () => this.tgBot.downloadEntityPhoto(sender)),
+              userDisplayName, title, role);
+            this.log.debug('headerImage', headerImage);
+          }
+          catch (e) {
+            this.log.error('准备制作 header 图片出错', e);
+            posthog.capture('准备制作 header 图片出错', { error: e });
+          }
+        }
+        if (headerImage) {
+          chainableElements.unshift({
+            type: 'image',
+            file: headerImage,
+            asface: true,
+            brief: messageHeader,
+          });
+        }
+        else {
+          chainableElements.unshift(messageHeader);
+        }
       }
       const qqMessages = [] as Array<QQMessageSent>;
       if (chainableElements.length) {

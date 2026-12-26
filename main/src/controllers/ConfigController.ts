@@ -38,7 +38,7 @@ export default class ConfigController {
   }
 
   private handleMessage = async (message: Api.Message) => {
-    if (!message.sender.id.eq(this.instance.owner)) {
+    if (!message.sender?.id?.eq(this.instance.owner)) {
       return false;
     }
     const messageSplit = message.message.split(' ');
@@ -75,6 +75,9 @@ export default class ConfigController {
             if (this.oicq instanceof OicqClient) {
               await this.oicq.oicq.login();
             }
+            return true;
+          case '/refresh_all':
+            await this.configService.refreshAll();
             return true;
         }
       }
@@ -125,14 +128,15 @@ export default class ConfigController {
     const pair = this.instance.forwardPairs.find(chat);
     if (pair) return false;
     // 如果正在创建中，应该阻塞
-    let promise = this.createPrivateMessageGroupBlockList.get(chat.uid);
+    let promise = this.createPrivateMessageGroupBlockList.get(chat.uin);
     if (promise) {
       await promise;
       return false;
     }
     // 有未创建转发群的新私聊消息时自动创建
-    promise = this.configService.createGroupAndLink(chat.uid, chat.remark || chat.nickname, true);
-    this.createPrivateMessageGroupBlockList.set(chat.uid, promise);
+    const refChat = await this.oicq.getChat(chat.uin) as Friend; // 重新获取一次，以获取备注
+    promise = this.configService.createGroupAndLink(refChat, undefined, true, undefined, message.tempChatFromGroupId);
+    this.createPrivateMessageGroupBlockList.set(chat.uin, promise);
     await promise;
     return false;
   };

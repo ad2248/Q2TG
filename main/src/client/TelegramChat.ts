@@ -60,8 +60,8 @@ export default class TelegramChat {
     return createPaginatedInlineSelector(this, message, choices);
   }
 
-  public inlineDigitInput(length: number) {
-    return inlineDigitInput(this, length);
+  public inlineDigitInput() {
+    return inlineDigitInput(this);
   }
 
   public async setProfilePhoto(photo: Buffer) {
@@ -142,6 +142,17 @@ export default class TelegramChat {
     );
   }
 
+  public async editTitle(title: string) {
+    if (!(this.entity instanceof Api.Chat || this.entity instanceof Api.Channel))
+      throw new Error('不是群组，无法设置描述');
+    return await this.client.invoke(
+      new Api.channels.EditTitle({
+        channel: this.entity,
+        title,
+      }),
+    );
+  }
+
   public async getInviteLink() {
     if (!(this.entity instanceof Api.Chat || this.entity instanceof Api.Channel))
       throw new Error('不是群组，无法邀请');
@@ -211,6 +222,15 @@ export default class TelegramChat {
     return await this.client.invoke(
       new Api.messages.MigrateChat({
         chatId: this.id,
+      }),
+    );
+  }
+
+  public async setTyping(action: Api.TypeSendMessageAction = new Api.SendMessageTypingAction()) {
+    return await this.client.invoke(
+      new Api.messages.SetTyping({
+        peer: this.inputPeer,
+        action,
       }),
     );
   }

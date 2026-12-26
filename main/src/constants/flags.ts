@@ -15,6 +15,11 @@ enum flags {
   DISABLE_SLASH_COMMAND = 1 << 13,
   DISABLE_RICH_HEADER = 1 << 14,
   DISABLE_OFFLINE_NOTICE = 1 << 15,
+  HIDE_ALL_QQ_NUMBER = 1 << 16,
+  NAME_LOCKED = 1 << 17,
+  ALWAYS_FORWARD_TG_FILE = 1 << 18,
+  QQ_HEADER_IMAGE = 1 << 19,
+  DISABLE_ERROR_NOTIFY = 1 << 20,
 }
 
 export default flags;

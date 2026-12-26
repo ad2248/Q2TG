@@ -12,6 +12,7 @@ import getAboutText from '../utils/getAboutText';
 import random from '../utils/random';
 import { Friend, Group, QQClient } from '../client/QQClient';
 import posthog from '../models/posthog';
+import OicqClient from '../client/OicqClient';
 
 const DEFAULT_FILTER_ID = 114; // 514
 
@@ -62,17 +63,17 @@ export default class ConfigService {
   }
 
   private async openFriendSelection(clazz: Friend[], name: string) {
-    clazz = clazz.filter(them => !this.instance.forwardPairs.find(them.uid));
+    clazz = clazz.filter(them => !this.instance.forwardPairs.find(them.uin));
     await (await this.owner).createPaginatedInlineSelector(`选择 QQ 好友\n分组：${name}`, clazz.map(e => [
-      Button.inline(`${e.remark || e.nickname} (${e.uid})`, this.tgBot.registerCallback(
+      Button.inline(`${e.remark || e.nickname} (${e.uin})`, this.tgBot.registerCallback(
         () => this.onSelectChatPersonal(e),
       )),
     ]));
   }
 
   private async onSelectChatPersonal(entity: Friend | Group) {
-    const roomId = 'uid' in entity ? entity.uid : -entity.gid;
-    const name = 'uid' in entity ? entity.remark || entity.nickname : entity.name;
+    const roomId = 'uin' in entity ? entity.uin : -entity.gid;
+    const name = 'uin' in entity ? entity.remark || entity.nickname : entity.name;
     const avatar = await getAvatar(roomId);
     const message = await (await this.owner).sendMessage({
       message: await getAboutText(entity, true),
@@ -116,19 +117,24 @@ export default class ConfigService {
    * @param status 传入 false 的话就不显示状态信息，可以传入一条已有消息覆盖
    * @param chat
    */
-  public async createGroupAndLink(room: number | Friend | Group, title?: string, status: boolean | Api.Message = true, chat?: TelegramChat) {
+  public async createGroupAndLink(room: number | Friend | Group, title?: string, status: boolean | Api.Message = true, chat?: TelegramChat, qqFromGroupId?: number) {
     this.log.info(`创建群组并关联：${room}`);
     if (typeof room === 'number') {
-      room = await this.oicq.getChat(room);
+      room = await this.oicq.getChat(room, qqFromGroupId);
     }
     if (!title) {
       // TS 这边不太智能
-      if ('uid' in room) {
+      if ('uin' in room) {
         title = room.remark || room.nickname;
       }
       else {
         title = room.name;
       }
+    }
+    if (!title && this.oicq instanceof OicqClient && 'uin' in room && qqFromGroupId) {
+      // 可能是群临时
+      const info = await this.oicq.oicq.getGroupMemberInfo(qqFromGroupId, room.uin);
+      title = info.card || info.nickname;
     }
     let isFinish = false;
     try {
@@ -190,7 +196,8 @@ export default class ConfigService {
       // 关联写入数据库
       const chatForBot = await this.tgBot.getChat(chat.id);
       status && await status.edit({ text: '正在写数据库…' });
-      const dbPair = await this.instance.forwardPairs.add(room, chatForBot, chat, this.oicq);
+      this.log.debug('正在写数据库:', room, chatForBot, chat, this.oicq, qqFromGroupId);
+      const dbPair = await this.instance.forwardPairs.add(room, chatForBot, chat, this.oicq, qqFromGroupId);
       isFinish = true;
 
       // 更新头像
@@ -316,5 +323,33 @@ export default class ConfigService {
         await chatForUser.migrate();
       }
     }
+  }
+
+  public async refreshAll() {
+    const statusMessage = await (await this.owner).sendMessage('正在刷新所有头像和简介…');
+    const pairs = this.instance.forwardPairs.getAll();
+    let succ = 0, fail = 0;
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      try {
+        await pair.updateInfo();
+        succ++;
+      }
+      catch (e) {
+        this.log.error(`刷新 ${pair.dbId} 头像和简介失败`, e);
+        posthog.capture('刷新头像和简介失败', { error: e });
+        fail++;
+      }
+      try{
+        await statusMessage.edit({
+          text: `正在刷新所有头像和简介…\n成功：${succ}，失败：${fail}，总数：${pairs.length}`,
+        });
+      }
+      catch {
+      }
+    }
+    await statusMessage.edit({
+      text: `刷新完成\n成功：${succ}，失败：${fail}，总数：${pairs.length}`,
+    });
   }
 }

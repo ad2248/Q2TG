@@ -27,27 +27,29 @@ export default new Elysia()
       let profile: UserProfile, memberInfo: GroupMemberInfo;
       if (member instanceof OicqMember) {
         memberInfo = member.info;
-        profile = await member.client.getProfile(member.uid);
+        profile = await member.client.getProfile(member.uin);
       }
       else if (member instanceof NapCatGroupMember) {
         memberInfo = await member.renew();
-        const user = await member.client.pickFriend(member.uid) as NapCatFriend;
+        const user = await member.client.pickFriend(member.uin) as NapCatFriend;
         const info = await user.renew();
         profile = {
+          // @ts-ignore
           birthday: [info.birthday_year, info.birthday_month, info.birthday_day],
+          // @ts-ignore
           email: info.eMail,
           nickname: info.nickname,
           // @ts-ignore
           city: info.city || info.detail?.commonExt?.city,
           QID: info.qid,
           // @ts-ignore
-          country: info.country || info.detail?.commonExt?.country,
+          country: info.country || info.detail?.commonExt?.country || '',
           // @ts-ignore
-          province: info.province || info.detail?.commonExt?.province,
+          province: info.province || info.detail?.commonExt?.province || '',
           signature: '',
           // @ts-ignore
-          regTimestamp: info.regTime || info.detail?.commonExt?.regTime,
-        };
+          regTimestamp: info.regTime || info.detail?.commonExt?.regTime || '',
+        } as any;
       }
       else {
         return 'Unknown client type';
@@ -65,7 +67,7 @@ export default new Elysia()
               content={`https://q1.qlogo.cn/g?b=qq&nk=${params.userId}&s=0&time=${format(now, 'yyyy-MM-dd')}`}/>
         {
           memberInfo.title ?
-            <meta property="og:site_name" content={`「${memberInfo.title}」`}/> :
+            <meta property="og:site_name" content={`${memberInfo.role === 'member' ? '' : memberInfo.role}「${memberInfo.title}」`}/> :
             <meta property="og:site_name" content={memberInfo.role}/>
         }
         <meta property="og:title" content={memberInfo.card || memberInfo.nickname}/>

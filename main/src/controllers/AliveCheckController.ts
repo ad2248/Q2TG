@@ -13,7 +13,7 @@ export default class AliveCheckController {
   }
 
   private handleMessage = async (message: Api.Message) => {
-    if (!message.sender.id.eq(this.instance.owner) || !message.isPrivate) {
+    if (!message.sender?.id?.eq(this.instance.owner) || !message.isPrivate) {
       return false;
     }
     if (!['似了吗', '/alive'].includes(message.message)) {
@@ -23,6 +23,7 @@ export default class AliveCheckController {
     await message.reply({
       message: await this.genMessage(this.instance.id === 0 ? Instance.instances : [this.instance]),
     });
+    return true;
   };
 
   private async genMessage(instances: Instance[]): Promise<string> {
@@ -41,7 +42,7 @@ export default class AliveCheckController {
       const tgUserName = (tgUser.me.username || tgUser.me.usernames.length) ?
         '@' + (tgUser.me.username || tgUser.me.usernames[0].username) : tgUser.me.firstName;
       messageParts.push([
-        `Instance #${instance.id}`,
+        `Instance #${instance.id} (${instance.workMode}) ${instance.isInit ? '' : '初始化未完成'}`,
 
         `QQ <code>${instance.qqUin}</code> (${oicq.constructor.name})\t` +
         `${boolToStr(await oicq.isOnline())}`,

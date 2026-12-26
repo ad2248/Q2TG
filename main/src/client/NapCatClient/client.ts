@@ -1,4 +1,4 @@
-import { CreateQQClientParamsBase, Friend, FriendIncreaseEvent, Group, GroupMemberDecreaseEvent, GroupMemberIncreaseEvent, MessageEvent, MessageRecallEvent, PokeEvent, QQClient } from '../QQClient';
+import { CreateQQClientParamsBase, Friend, FriendIncreaseEvent, Group, GroupMemberDecreaseEvent, GroupMemberIncreaseEvent, GroupNameChangeEvent, InputStatusChangeEvent, MessageEvent, MessageRecallEvent, PokeEvent, QQClient, SendableElem } from '../QQClient';
 import random from '../../utils/random';
 import { getLogger, Logger } from 'log4js';
 import posthog from '../../models/posthog';
@@ -6,6 +6,8 @@ import type { Receive, WSReceiveHandler, WSSendParam, WSSendReturn } from 'node-
 import { NapCatFriend, NapCatGroup } from './entity';
 import { napCatReceiveToMessageElem } from './convert';
 import { NapCatFriendRequestEvent, NapCatGroupEvent, NapCatGroupInviteEvent } from './event';
+import type { ImageElem } from '@icqqjs/icqq';
+import ReconnectingWebSocket from 'reconnecting-websocket';
 
 export interface CreateNapCatParams extends CreateQQClientParamsBase {
   type: 'napcat';
@@ -16,11 +18,11 @@ export class NapCatClient extends QQClient {
   private constructor(id: number, private readonly wsUrl: string) {
     super(id);
     this.logger = getLogger(`NapCatClient - ${id}`);
-    this.ws = new WebSocket(wsUrl);
+    this.ws = new ReconnectingWebSocket(wsUrl);
     this.ws.onmessage = (e) => this.handleWebSocketMessage(e.data);
   }
 
-  private readonly ws: WebSocket;
+  private readonly ws: ReconnectingWebSocket;
   private readonly logger: Logger;
 
   public static async create(params: CreateNapCatParams) {
@@ -81,6 +83,11 @@ export class NapCatClient extends QQClient {
       await this.handleMessageRecall(data);
     else if (data.post_type === 'notice' && data.notice_type === 'notify' && data.sub_type === 'poke')
       await this.handlePoke(data);
+    else if (data.post_type === 'notice' && data.notice_type === 'notify' && data.sub_type === 'input_status')
+      await this.handleInput(data);
+    // @ts-ignore
+    else if (data.post_type === 'notice' && data.notice_type === 'notify' && data.sub_type === 'group_name')
+      await this.handleGroupNameChange(data);
     else if (data.post_type === 'request' && data.request_type === 'friend')
       await this.handleFriendRequest(data);
     else if (data.post_type === 'request' && data.request_type === 'group' && data.sub_type === 'invite')
@@ -153,10 +160,21 @@ export class NapCatClient extends QQClient {
   }
 
   private async handlePoke(data: WSReceiveHandler['notice.notify.poke.group'] | WSReceiveHandler['notice.notify.poke.friend']) {
-    const chat = 'group_id' in data ? await this.pickGroup(data.group_id) : await this.pickFriend(data.user_id);
+    const nonSelfId = data.user_id === this.uin ? data.target_id : data.user_id;
+    const chat = 'group_id' in data ? await this.pickGroup(data.group_id) : await this.pickFriend(nonSelfId);
     const operator = 'sender_id' in data ? data.sender_id as number : data.user_id;
-    const event = new PokeEvent(chat, operator, data.target_id, '戳了戳', undefined);
+    const nors: any[] = data.raw_info?.filter(it => (it.type as any) === 'nor') || [];
+    const event = new PokeEvent(chat, operator, data.target_id, nors[0]?.txt, nors[1]?.txt);
     await this.callHandlers(this.onPokeHandlers, event);
+  }
+
+  private async handleInput(data: WSReceiveHandler['notice.notify.input_status']) {
+    await this.callHandlers(this.onInputStatusChangeHandlers, new InputStatusChangeEvent(await this.pickFriend(data.user_id), !!data.status_text));
+  }
+
+  private async handleGroupNameChange(data: { group_id: number; user_id: number; name_new: string }) {
+    const group = await this.pickGroup(data.group_id);
+    await this.callHandlers(this.onGroupNameChangeHandlers, new GroupNameChangeEvent(group, group.pickMember(data.user_id), data.name_new));
   }
 
   private async handleFriendRequest(data: WSReceiveHandler['request.friend']) {
@@ -228,5 +246,28 @@ export class NapCatClient extends QQClient {
 
   public pickGroup(groupId: number): Promise<Group> {
     return NapCatGroup.create(this, groupId);
+  }
+
+  override async createSpoilerImageEndpoint(image: ImageElem, nickname: string, title?: string): Promise<SendableElem[]> {
+    const res: SendableElem[] = [
+      {
+        type: 'node',
+        user_id: this.uin,
+        nickname,
+        message: image,
+      },
+    ];
+    if (title) {
+      res.push({
+        type: 'node',
+        user_id: this.uin,
+        nickname,
+        message: {
+          type: 'text',
+          text: title,
+        },
+      });
+    }
+    return res;
   }
 }

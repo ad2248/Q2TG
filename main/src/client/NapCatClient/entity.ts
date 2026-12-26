@@ -4,8 +4,29 @@ import { NapCatClient } from './client';
 import { messageElemToNapCatSendable, napCatForwardMultiple, napCatReceiveToMessageElem } from './convert';
 import { getLogger, Logger } from 'log4js';
 import posthog from '../../models/posthog';
-import { Send } from 'node-napcat-ts';
+import type { Send, WSSendReturn } from 'node-napcat-ts';
 import { FileResult } from 'tmp-promise';
+
+const createSpoilerExtra = (chain: Sendable) => {
+  if (!Array.isArray(chain)) throw new Error('喵喵喵？（!Array.isArray(chain)）');
+  const rChain = chain.filter(it => typeof it === 'object' && it.type === 'node');
+  const last = rChain[rChain.length - 1];
+  const text = (typeof last.message === 'object' && !Array.isArray(last.message) && last.message.type === 'text') ? last.message.text : '';
+  const news = [{
+    text: 'Spoiler 图片',
+  }];
+  if (text) {
+    news.push({ text });
+  }
+  news.push({
+    text: '请谨慎查看',
+  });
+  return {
+    prompt: '[Spoiler 图片]',
+    summary: 'Powered by Q2TG',
+    source: `${rChain[0].nickname}:`,
+  };
+};
 
 export abstract class NapCatEntity implements QQEntity {
   protected logger: Logger;
@@ -38,9 +59,9 @@ export abstract class NapCatEntity implements QQEntity {
     }
   }
 
-  protected abstract sendMsgImpl(message: Send[keyof Send][]): Promise<MessageRet>;
+  protected abstract sendMsgImpl(message: Send[keyof Send][], extra?: Record<string, any>): Promise<MessageRet>;
 
-  async sendMsg(content: Sendable, source?: Quotable): Promise<MessageRet> {
+  async sendMsg(content: Sendable, source?: Quotable, isSpoiler?: boolean): Promise<MessageRet> {
     if (!Array.isArray(content)) {
       content = [content];
     }
@@ -59,7 +80,7 @@ export abstract class NapCatEntity implements QQEntity {
     }));
     if (source) {
       // TODO 不同框架 messageId / seq 不一样，无缝模式下不能交叉回复
-      message.push({
+      message.unshift({
         type: 'reply',
         data: {
           id: source.seq.toString(),
@@ -67,7 +88,7 @@ export abstract class NapCatEntity implements QQEntity {
       });
     }
 
-    const ret = await this.sendMsgImpl(message);
+    const ret = await this.sendMsgImpl(message, isSpoiler ? createSpoilerExtra(content) : {});
     tmpFiles.forEach(it => it.cleanup());
     return ret;
   }
@@ -84,13 +105,14 @@ abstract class NapCatUser extends NapCatEntity implements QQUser {
   nickname: string;
 
   protected constructor(client: NapCatClient,
-                        public readonly uid: number) {
+                        public readonly uin: number) {
     super(client);
   }
 
-  protected async sendMsgImpl(message: Send[keyof Send][]): Promise<MessageRet> {
+  protected async sendMsgImpl(message: Send[keyof Send][], extra = {}): Promise<MessageRet> {
     const data = await this.client.callApi('send_private_msg', {
-      user_id: this.uid,
+      user_id: this.uin,
+      ...extra,
       // @ts-ignore 库的问题
       message,
     });
@@ -100,6 +122,21 @@ abstract class NapCatUser extends NapCatEntity implements QQUser {
       time: Date.now() / 1000,
       rand: 0,
     };
+  }
+
+  async poke(self?: boolean): Promise<boolean> {
+    if (self) {
+      throw new Error('NapCat 不支持自己戳自己');
+    }
+    try {
+      await this.client.callApi('friend_poke', { user_id: this.uin });
+      return true;
+    }
+    catch (e) {
+      this.logger.error('戳一戳失败', e);
+      posthog.capture('NapCat 戳一戳失败', { error: e });
+      return false;
+    }
   }
 }
 
@@ -124,16 +161,43 @@ export class NapCatFriend extends NapCatUser implements Friend {
   }
 
   async renew() {
-    const data = await this.client.callApi('get_stranger_info', { user_id: this.uid });
+    const data = await this.client.callApi('get_stranger_info', { user_id: this.uin });
     this.nickname = data.nickname;
     this.remark = data.remark;
     return data;
+  }
+
+  async sendFile(file: string, filename: string): Promise<string> {
+    await this.client.callApi('upload_private_file', {
+      user_id: this.uin,
+      file,
+      name: filename,
+    });
+    return filename;
+  }
+}
+
+class NapCatGFS implements GroupFs {
+  public constructor(private client: NapCatClient, private gid: number) {
+  }
+
+  async upload(file: string | Buffer | Uint8Array, pid?: string, name?: string, callback?: (percentage: string) => void) {
+    if (typeof file !== 'string') {
+      throw new Error('TODO');
+    }
+    return await this.client.callApi('upload_group_file', {
+      group_id: this.gid,
+      file,
+      name,
+      folder_id: pid,
+    });
   }
 }
 
 export class NapCatGroup extends NapCatEntity implements Group {
   readonly dm = false;
   name: string;
+  fs: GroupFs;
 
   is_owner = false;
   is_admin = false;
@@ -142,6 +206,7 @@ export class NapCatGroup extends NapCatEntity implements Group {
                       public readonly gid: number) {
     super(client);
     this.logger = getLogger(`NapCatGroup - ${client.id} - ${gid}`);
+    this.fs = new NapCatGFS(client, gid);
   }
 
   public static async create(client: NapCatClient, gid: number) {
@@ -168,9 +233,10 @@ export class NapCatGroup extends NapCatEntity implements Group {
     return data;
   }
 
-  protected async sendMsgImpl(message: Send[keyof Send][]): Promise<MessageRet> {
+  protected async sendMsgImpl(message: Send[keyof Send][], extra = {}): Promise<MessageRet> {
     const data = await this.client.callApi('send_group_msg', {
       group_id: this.gid,
+      ...extra,
       // @ts-ignore 库的问题
       message,
     });
@@ -210,22 +276,36 @@ export class NapCatGroup extends NapCatEntity implements Group {
     }
   }
 
-  fs: GroupFs = {
-    async upload(file: string | Buffer | Uint8Array, pid?: string, name?: string, callback?: (percentage: string) => void) {
-      if (typeof file !== 'string') {
-        throw new Error('TODO');
-      }
-      return await this.client.callApi('upload_group_file', {
-        group_id: this.gid,
-        file,
-        name,
-        folder_id: pid,
-      });
-    },
-  };
-
   async getAllMemberInfo() {
-    return await this.client.callApi('get_group_member_list', { group_id: this.gid });
+    // lib bug
+    return await this.client.callApi('get_group_member_list', { group_id: this.gid }) as unknown as WSSendReturn['get_group_member_info'][];
+  }
+
+  async announce(content: string): Promise<any> {
+    return await this.client.callApi('_send_group_notice', {
+      group_id: this.gid,
+      content,
+    });
+  }
+
+  async pokeMember(uid: number): Promise<boolean> {
+    try {
+      await this.client.callApi('group_poke', {
+        group_id: this.gid,
+        user_id: uid,
+      });
+      return true;
+    }
+    catch (e) {
+      this.logger.error('戳一戳失败', e);
+      posthog.capture('NapCat 戳一戳失败', { error: e });
+      return false;
+    }
+  }
+
+  override async getFileUrl(fid: string): Promise<string> {
+    const data = await this.client.callApi('get_group_file_url', { group_id: this.gid, file_id: fid });
+    return data.url;
   }
 }
 
@@ -239,7 +319,7 @@ export class NapCatGroupMember extends NapCatUser implements GroupMember {
   async renew() {
     return await this.client.callApi('get_group_member_info', {
       group_id: this.gid,
-      user_id: this.uid,
+      user_id: this.uin,
     });
   }
 }

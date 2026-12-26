@@ -1,7 +1,6 @@
-import { Friend, Group, Sendable } from './index';
+import { Friend, Group, QQUser, Sendable } from './index';
 import type { MessageElem } from '@icqqjs/icqq';
-import type { Receive } from 'node-napcat-ts';
-import { NapCatForwardElem } from '../NapCatClient/convert';
+import { FaceElemEx, NapCatForwardElem } from '../NapCatClient/convert';
 
 export abstract class ChatEvent {
   protected constructor(
@@ -10,15 +9,17 @@ export abstract class ChatEvent {
   }
 
   public get dm() {
-    return 'uid' in this.chat;
+    return 'uin' in this.chat;
   }
 
   public get chatId() {
-    if ('uid' in this.chat)
-      return this.chat.uid;
+    if ('uin' in this.chat)
+      return this.chat.uin;
     return -this.chat.gid;
   }
 }
+
+export type MessageElemRecv = MessageElem | NapCatForwardElem | FaceElemEx;
 
 export class MessageEvent extends ChatEvent {
   constructor(
@@ -29,7 +30,7 @@ export class MessageEvent extends ChatEvent {
       card?: string;
     },
     chat: Friend | Group,
-    public readonly message: (MessageElem | NapCatForwardElem)[],
+    public readonly message: MessageElemRecv[],
     public readonly seq: number,
     public readonly rand: number,
     public readonly pktnum: number,
@@ -40,7 +41,7 @@ export class MessageEvent extends ChatEvent {
       time: number;
       seq: number;
       rand: number;
-      message: (MessageElem | NapCatForwardElem)[];
+      message: MessageElemRecv[];
     },
     public readonly anonymous: {
       name: string;
@@ -49,6 +50,7 @@ export class MessageEvent extends ChatEvent {
     public readonly messageId: string,
     public readonly atMe: boolean,
     public readonly atAll: boolean,
+    public readonly tempChatFromGroupId?: number,
   ) {
     super(chat);
   }
@@ -111,5 +113,22 @@ export class PokeEvent extends ChatEvent {
     public readonly suffix: string,
   ) {
     super(chat);
+  }
+}
+
+export class InputStatusChangeEvent {
+  constructor(
+    public readonly chat: Friend,
+    public readonly typing: boolean,
+  ) {
+  }
+}
+
+export class GroupNameChangeEvent {
+  constructor(
+    public readonly group: Group,
+    public readonly operator: QQUser,
+    public readonly newName: string,
+  ) {
   }
 }

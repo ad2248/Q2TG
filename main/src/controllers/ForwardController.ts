@@ -19,6 +19,8 @@ import {
 
 } from '../client/QQClient';
 import posthog from '../models/posthog';
+import env from '../models/env';
+import memberRoleCache from '../helpers/memberRoleCache';
 
 export default class ForwardController {
   private readonly forwardService: ForwardService;
@@ -110,6 +112,7 @@ export default class ForwardController {
       if (message.senderId?.eq(this.instance.botMe.id)) return true;
       if (!pair) return false;
       if ((pair.flags | this.instance.flags) & flags.DISABLE_TG2Q) return;
+      this.log.debug('收到 TG 消息', message);
       const qqMessagesSent = await this.forwardService.forwardFromTelegram(message, pair);
       if (qqMessagesSent) {
         // 更新数据库
@@ -129,7 +132,7 @@ export default class ForwardController {
               tgMessageText: message.message,
               tgFileId: forwardHelper.getMessageDocumentId(message),
               nick: helper.getUserDisplayName(message.sender),
-              tgSenderId: BigInt((message.senderId || message.sender?.id).toString()),
+              tgSenderId: BigInt(Number(message.senderId || message.sender?.id) || helper.peerToId(message.peerId)),
             },
           });
         }
@@ -146,10 +149,14 @@ export default class ForwardController {
       const pair = this.instance.forwardPairs.find(event.chat);
       if (!pair) return false;
       if ((pair?.flags | this.instance.flags) & flags.DISABLE_JOIN_NOTICE) return false;
-      const avatar = await getAvatar(event.userId);
+      const hideAllQqNumber = (pair.flags | this.instance.flags) & flags.HIDE_ALL_QQ_NUMBER;
       await pair.tg.sendMessage({
-        file: new CustomFile('avatar.png', avatar.length, '', avatar),
-        message: `<b>${event.nickname}</b> (<code>${event.userId}</code>) <i>加入了本群</i>`,
+        file: new Api.InputMediaWebPage({
+          url: helper.generateRichHeaderUrl(pair.apiKey, event.userId),
+          forceSmallMedia: true,
+          optional: true,
+        }),
+        message: `<b>${event.nickname}</b>${hideAllQqNumber ? '' : ` (<code>${event.userId}</code>)`} <i>加入了本群</i>`,
         silent: true,
       });
     }
@@ -161,8 +168,11 @@ export default class ForwardController {
 
   private onTelegramParticipant = async (event: Api.UpdateChannelParticipant) => {
     try {
+      this.log.debug('收到 TG 群成员事件', event);
       const pair = this.instance.forwardPairs.find(event.channelId);
+      memberRoleCache.delete(pair, event.userId.toJSNumber());
       if ((pair?.flags | this.instance.flags) & flags.DISABLE_JOIN_NOTICE) return false;
+      if (event.prevParticipant && !(event.prevParticipant instanceof Api.ChannelParticipantBanned)) return false;
       if (
         !(event.newParticipant instanceof Api.ChannelParticipantAdmin) &&
         !(event.newParticipant instanceof Api.ChannelParticipantCreator) &&
@@ -206,6 +216,10 @@ export default class ForwardController {
       const operator = chat.pickMember(event.fromId);
       let operatorInfo = await operator.renew();
       operatorName = operatorInfo.card || operatorInfo.nickname;
+      if (!((pair.flags | this.instance.flags) & flags.DISABLE_RICH_HEADER) && env.WEB_ENDPOINT) {
+        const richHeaderUrl = helper.generateRichHeaderUrl(pair.apiKey, operatorInfo.user_id, operatorName);
+        operatorName = `<a href="${richHeaderUrl}">${operatorName}</a>`;
+      }
       if (event.fromId === event.targetId) {
         targetName = '自己';
       }
@@ -213,11 +227,16 @@ export default class ForwardController {
         const targetUser = chat.pickMember(event.targetId);
         let targetInfo = await targetUser.renew();
         targetName = targetInfo.card || targetInfo.nickname;
+        if (!((pair.flags | this.instance.flags) & flags.DISABLE_RICH_HEADER) && env.WEB_ENDPOINT) {
+          const richHeaderUrl = helper.generateRichHeaderUrl(pair.apiKey, targetInfo.user_id, targetName);
+          targetName = `<a href="${richHeaderUrl}">${targetName}</a>`;
+        }
       }
     }
     await pair.tg.sendMessage({
-      message: `<i><b>${operatorName}</b>${event.action}<b>${targetName}</b>${event.suffix}</i>`,
+      message: `<i><b>${operatorName}</b>${event.action || '戳了戳'}<b>${targetName}</b>${event.suffix || ''}</i>`,
       silent: true,
+      linkPreview: false,
     });
   };
 }

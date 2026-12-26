@@ -12,7 +12,7 @@ import {
   FriendIncreaseEvent as OicqFriendIncreaseEvent,
   FriendRecallEvent,
   GroupRecallEvent,
-  FriendPokeEvent, GroupPokeEvent, MessageElem, FriendRequestEvent, GroupInviteEvent, type ImageElem, XmlElem,
+  FriendPokeEvent, GroupPokeEvent, MessageElem, FriendRequestEvent, GroupInviteEvent, type ImageElem, XmlElem, Group, Member,
 } from '@icqqjs/icqq';
 import random from '../utils/random';
 import fs from 'fs';
@@ -27,7 +27,7 @@ import { pb } from '@icqqjs/icqq/lib/core';
 import env from '../models/env';
 import {
   CreateQQClientParamsBase, ForwardMessage, Friend, FriendIncreaseEvent, GroupMemberDecreaseEvent,
-  GroupMemberIncreaseEvent,
+  GroupMemberIncreaseEvent, InputStatusChangeEvent,
   MessageEvent, MessageRecallEvent, PokeEvent,
   QQClient,
 } from './QQClient';
@@ -121,6 +121,7 @@ export default class OicqClient extends QQClient {
           client.oicq.trap('notice.group.poke', client.onPoke);
           client.oicq.trap('request.friend', client.onFriendRequest);
           client.oicq.trap('request.group.invite', client.onGroupInvite);
+          client.oicq.trap('internal.input', client.onInput);
           client.isOnMessageCreated = true;
         }
 
@@ -170,10 +171,16 @@ export default class OicqClient extends QQClient {
 
   private onMessage = async (event: PrivateMessageEvent | GroupMessageEvent | DiscussMessageEvent) => {
     if (event.message_type === 'discuss') return;
+    this.log.debug('OicqClient.onMessage', event);
+
+    let chat: Friend | Group | Member = 'group' in event ? event.group : event.friend;
+    if (event.message_type === 'private' && event.sender.group_id) {
+      chat = this.oicq.pickMember(event.sender.group_id, event.sender.user_id);
+    }
 
     const gEvent = new MessageEvent(
       { id: event.sender.user_id, name: ('card' in event.sender && event.sender.card) || event.sender.nickname },
-      'group' in event ? event.group : event.friend,
+      chat as any,
       event.message,
       event.seq,
       event.rand,
@@ -185,6 +192,7 @@ export default class OicqClient extends QQClient {
       event.message_id,
       'atme' in event ? event.atme : false,
       'atall' in event ? event.atall : false,
+      event.message_type === 'private' ? event.sender.group_id : undefined,
     );
     await this.callHandlers(this.onMessageHandlers, gEvent);
   };
@@ -220,6 +228,10 @@ export default class OicqClient extends QQClient {
 
   private onGroupInvite = async (event: GroupInviteEvent) => {
     await this.callHandlers(this.onGroupInviteHandlers, event);
+  };
+
+  private onInput = async (event: { user_id: number, end: boolean }) => {
+    await this.callHandlers(this.onInputStatusChangeHandlers, new InputStatusChangeEvent(await this.pickFriend(event.user_id), !event.end));
   };
 
   public async makeForwardMsgSelf(msglist: Forwardable[] | Forwardable, dm?: boolean): Promise<{
@@ -289,7 +301,10 @@ export default class OicqClient extends QQClient {
     };
   }
 
-  async pickFriend(uin: number) {
+  async pickFriend(uin: number, tempChatFromGroupId?: number) {
+    if (tempChatFromGroupId) {
+      return this.oicq.pickMember(tempChatFromGroupId, uin) as any;
+    }
     return this.oicq.pickFriend(uin);
   }
 

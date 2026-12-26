@@ -1,9 +1,10 @@
 import type { MessageElem, MessageRet, MfaceElem, Quotable } from '@icqqjs/icqq';
 import { Gender, GroupRole } from '@icqqjs/icqq/lib/common';
-import { AtElem, FaceElem, ImageElem, PttElem, TextElem, VideoElem } from '@icqqjs/icqq/lib/message/elements';
+import { AtElem, FaceElem, ForwardNode, ImageElem, PttElem, TextElem, VideoElem } from '@icqqjs/icqq/lib/message/elements';
+import { FaceElemEx, ImageElemEx } from '../NapCatClient/convert';
 
 // 全平台支持的 Elem
-export type SendableElem = TextElem | FaceElem | ImageElem | AtElem | PttElem | VideoElem | MfaceElem;
+export type SendableElem = TextElem | FaceElem | ImageElem | AtElem | PttElem | VideoElem | MfaceElem | ForwardNode | FaceElemEx | ImageElemEx;
 export type Sendable = SendableElem | string | (SendableElem | string)[];
 
 export interface QQEntity {
@@ -16,18 +17,20 @@ export interface QQEntity {
 
   recallMsg(seqOrMessageId: number, rand?: number, timeOrPktNum?: number): Promise<boolean>;
 
-  sendMsg(content: Sendable, source?: Quotable): Promise<MessageRet>;
+  sendMsg(content: Sendable, source?: Quotable, isSpoiler?: boolean): Promise<MessageRet>;
 
   getFileUrl(fid: string): Promise<string>;
 }
 
 export interface QQUser extends QQEntity {
-  readonly uid: number;
+  readonly uin: number;
 }
 
 export interface Friend extends QQUser {
   readonly nickname: string;
   readonly remark: string;
+
+  sendFile(file: string, filename: string): Promise<string>;
 }
 
 export interface Group extends QQEntity {
@@ -37,11 +40,13 @@ export interface Group extends QQEntity {
   readonly is_admin: boolean;
   readonly fs: GroupFs;
 
-  pickMember(uid: number, strict?: boolean): GroupMember;
+  pickMember(uin: number, strict?: boolean): GroupMember;
 
-  muteMember(uid: number, duration?: number): Promise<void>;
+  muteMember(uin: number, duration?: number): Promise<void>;
 
-  setCard(uid: number, card?: string): Promise<boolean>;
+  setCard(uin: number, card?: string): Promise<boolean>;
+
+  announce(content: string): Promise<any>;
 }
 
 export interface GroupFs {

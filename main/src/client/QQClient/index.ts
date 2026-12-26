@@ -3,7 +3,7 @@ import { Friend, Group, SendableElem } from './entity';
 import {
   FriendIncreaseEvent,
   GroupMemberDecreaseEvent,
-  GroupMemberIncreaseEvent,
+  GroupMemberIncreaseEvent, GroupNameChangeEvent, InputStatusChangeEvent,
   MessageEvent,
   MessageRecallEvent, PokeEvent,
 } from './events';
@@ -172,18 +172,42 @@ export abstract class QQClient {
     this.onGroupInviteHandlers.splice(this.onGroupInviteHandlers.indexOf(handler), 1);
   }
 
+  //
+  protected readonly onInputStatusChangeHandlers: Array<(e: InputStatusChangeEvent) => Promise<void | boolean>> = [];
+
+  public addInputStatusChangeHandler(handler: (e: InputStatusChangeEvent) => Promise<void | boolean>) {
+    this.onInputStatusChangeHandlers.push(handler);
+  }
+
+  public removeInputStatusChangeHandler(handler: (e: InputStatusChangeEvent) => Promise<void | boolean>) {
+    this.onInputStatusChangeHandlers.includes(handler) &&
+    this.onInputStatusChangeHandlers.splice(this.onInputStatusChangeHandlers.indexOf(handler), 1);
+  }
+
+  //
+  protected readonly onGroupNameChangeHandlers: Array<(e: GroupNameChangeEvent) => Promise<void | boolean>> = [];
+
+  public addGroupNameChangeHandler(handler: (e: GroupNameChangeEvent) => Promise<void | boolean>) {
+    this.onGroupNameChangeHandlers.push(handler);
+  }
+
+  public removeGroupNameChangeHandler(handler: (e: GroupNameChangeEvent) => Promise<void | boolean>) {
+    this.onGroupNameChangeHandlers.includes(handler) &&
+    this.onGroupNameChangeHandlers.splice(this.onGroupNameChangeHandlers.indexOf(handler), 1);
+  }
+
   // End Handlers
 
-  public getChat(roomId: number): Promise<Group | Friend> {
+  public getChat(roomId: number, tempChatFromGroupId?: number): Promise<Group | Friend> {
     if (roomId > 0) {
-      return this.pickFriend(roomId);
+      return this.pickFriend(roomId, tempChatFromGroupId);
     }
     else {
       return this.pickGroup(-roomId);
     }
   }
 
-  public abstract pickFriend(uin: number): Promise<Friend>;
+  public abstract pickFriend(uin: number, tempChatFromGroupId?: number): Promise<Friend>;
 
   public abstract pickGroup(groupId: number): Promise<Group>;
 
